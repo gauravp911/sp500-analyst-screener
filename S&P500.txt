@@ -1,0 +1,131 @@
+!pip install streamlit
+
+import streamlit as st
+import base64
+import subprocess
+import sys
+import time
+
+# Adapt the main function to a Streamlit app
+def streamlit_main():
+    st.set_page_config(layout="wide")
+    st.title("S&P 500 Comprehensive Analyst Screener")
+    st.markdown("This application pulls live data for S&P 500 constituents with full analyst distributions.")
+
+    # Display warning about API keys if not set
+    if not FMP_API_KEY:
+        st.warning("WARNING: FMP_API_KEY not set. Analyst data will be limited to Finnhub or yfinance fallbacks. Please set your FMP_API_KEY in Colab Secrets (named `FMP_API_KEY`) for full functionality.")
+    if not FINNHUB_API_KEY:
+        st.warning("WARNING: FINNHUB_API_KEY not set. Finnhub fallbacks will not work. Please set your FINNHUB_API_KEY in Colab Secrets (named `FINNHUB_API_KEY`).")
+
+    st.subheader("Filtering Options")
+
+    try:
+        constituents_for_sectors = fetch_sp500_constituents()
+        sector_options = ['All Sectors'] + sorted(constituents_for_sectors['sector'].unique().tolist())
+    except Exception as e:
+        st.error(f"Could not fetch S&P 500 constituents for sector options: {e}")
+        sector_options = ['All Sectors']
+
+    selected_sector = st.selectbox("Filter by GICS Sector:", options=sector_options)
+
+    min_mean_upside = st.slider("Minimum Mean Target Upside (%):", min_value=0.0, max_value=100.0, value=0.0, step=0.5)
+    max_dispersion = st.slider("Maximum Dispersion (% - lower means more analyst agreement):", min_value=0.0, max_value=100.0, value=100.0, step=0.5)
+    min_buy_ratio = st.slider("Minimum Buy Ratio (%):", min_value=0.0, max_value=100.0, value=0.0, step=0.5)
+
+    max_workers_input = st.number_input("Max Workers for Data Fetching (adjust based on API limits):", min_value=1, max_value=16, value=MAX_WORKERS, step=1)
+
+    if st.button("Run Screener"):
+        with st.spinner("Fetching S&P 500 constituents and enriching data..."):
+            constituents = fetch_sp500_constituents()
+            if selected_sector != 'All Sectors':
+                constituents = constituents[constituents["sector"] == selected_sector]
+
+            df_result = run(constituents, max_workers=max_workers_input)
+            df_result = df_result.sort_values(["sector", "upside_to_mean_pct"], ascending=[True, False])
+
+            if min_mean_upside > 0:
+                df_result = df_result[df_result["upside_to_mean_pct"] >= min_mean_upside]
+            if max_dispersion < 100:
+                df_result = df_result[df_result["dispersion_pct"] <= max_dispersion]
+            if min_buy_ratio > 0:
+                df_result = df_result[df_result["buy_ratio_pct"] >= min_buy_ratio]
+
+            st.dataframe(df_result, use_container_width=True)
+
+# Check if the script is run directly
+if __name__ == "__main__":
+    app_file_name = "sp500_app.py"
+    with open(app_file_name, "w") as f:
+        f.write("""import streamlit as st
+import base64
+import os
+import statistics
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, asdict
+from datetime import datetime
+from typing import Optional
+import pandas as pd
+import requests
+import yfinance as yf
+from tqdm import tqdm
+
+FMP_API_KEY = os.getenv("FMP_API_KEY", "")
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "")
+WIKI_SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+FMP_BASE = "https://financialmodelingprep.com/api/v3"
+FINNHUB_BASE = "https://finnhub.io/api/v1"
+MAX_WORKERS = 8
+REQUEST_TIMEOUT = 15
+TARGET_LOOKBACK_DAYS = 90
+RATING_LOOKBACK_DAYS = 90
+
+@dataclass
+class StockRow:
+    ticker: str
+    company: str
+    sector: str
+    sub_industry: str
+    current_price: Optional[float] = None
+    week52_high: Optional[float] = None
+    week52_low: Optional[float] = None
+    target_mean: Optional[float] = None
+    upside_to_mean_pct: Optional[float] = None
+    dispersion_pct: Optional[float] = None
+    buy_ratio_pct: Optional[float] = None
+    rating_total: int = 0
+    error: Optional[str] = None
+
+def fetch_sp500_constituents():
+    res = requests.get(WIKI_SP500_URL)
+    df = pd.read_html(res.text)[0]
+    df = df.rename(columns={"Symbol": "ticker", "Security": "company", "GICS Sector": "sector", "GICS Sub-Industry": "sub_industry"})
+    return df[["ticker", "company", "sector", "sub_industry"]]
+
+def _bucket_rating(grade: str):
+    if not grade: return None
+    g = grade.lower()
+    if "buy" in g: return "buy"
+    return "hold"
+
+def streamlit_main():
+    st.title("S&P 500 Screener")
+    st.write("App is running.")
+
+if __name__ == "__main__":
+    streamlit_main()
+""")
+
+    print("Starting Streamlit app...")
+    process = subprocess.Popen([sys.executable, "-m", "streamlit", "run", app_file_name, "--server.port", "8501"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(5)
+
+    print("Requesting public URL...")
+    lt_process = subprocess.Popen(["npx", "localtunnel", "--port", "8501"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    for line in iter(lt_process.stdout.readline, ''):
+        if "your url is:" in line:
+            print(f"\nApp is live at: {line.split('is:')[1].strip()}")
+            break
