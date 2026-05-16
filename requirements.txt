@@ -1,0 +1,7 @@
+streamlit
+pandas
+requests
+yfinance
+tqdm
+lxml
+beautifulsoup4
